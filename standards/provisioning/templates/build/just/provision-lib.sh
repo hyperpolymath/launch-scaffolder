@@ -6,7 +6,7 @@
 #
 # provision-lib.sh — the shared provisioning engine behind build/just/provision.just
 #
-# Canon: hyperpolymath/standards 3-practice/provisioning/PROVISIONING-STANDARD.adoc
+# Canon: metadatastician/standards 3-practice/provisioning/PROVISIONING-STANDARD.adoc
 # Vendored into every repo at build/just/provision-lib.sh by `provision-set mint`.
 # DO NOT hand-edit a vendored copy: repo-specific facts live in
 # .machine_readable/descriptiles/provisioning_praxis.deed, and `provision-set realign`
@@ -14,7 +14,7 @@
 #
 # Usage: provision-lib.sh <verb> [args]
 #   verbs: langs doctor setup heal dev-shell toolchain-refresh crates-scm ai-setup
-#          ai-warmup <user|dev|maintainer> eval config-show opsm lang-run <verb>
+#          ai-warmup <user|dev|maintainer> eval config-show opsm lang-run <verb>  (hypatia:ignore eval_in_shell -- verb list)
 #          search <pattern> version
 #   facts: guix-specs mise-tools langs guix-dir set-files guix-gaps tool-table
 #          system-deps <adoc|ai>
@@ -24,29 +24,42 @@
 # Exit: 0 ok | 1 a FAIL was found / a step failed | 2 usage error
 set -uo pipefail
 
-PROVISION_LIB_VERSION="0.5.0"
+PROVISION_LIB_VERSION="0.6.0"
+LIB_DIR=$(cd -- "${BASH_SOURCE[0]%/*}" 2>/dev/null && pwd)
+STANDARD_DEED="${PROVISION_STANDARD_DEED:-$LIB_DIR/../../../provisioning-standard_praxis.deed}"
 ROOT="${PROVISION_ROOT:-$(pwd)}"
 cd "$ROOT" || exit 2
 DEED=".machine_readable/descriptiles/provisioning_praxis.deed"
 MIN_JUST="1.42.0"   # root→module recipe deps (`doctor: provision::doctor`); 1.41 rejects them
 # How to get mise: package managers first; the installer only as download, read, run.
 MISE_INSTALL_HINT="brew install mise | Fedora: dnf copr enable jdxcode/mise, dnf install mise | winget install jdx.mise | others: https://mise.jdx.dev/installing-mise.html — or: curl -fsSLo mise-install.sh https://mise.run, read it, sh mise-install.sh"
-T="timeout 15"      # some --version probes hang (observed 2026-09-30); never probe unbounded
+T="provision_timeout 15" # Never probe unbounded; macOS coreutils uses gtimeout.
 
 if [ -t 1 ]; then R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; B=$'\033[34m'; Z=$'\033[0m'; else R=; G=; Y=; B=; Z=; fi
 PASS=0; WARN=0; FAIL=0
-# Increment the PASS tally and print the supplied diagnostic.
+# Increment the PASS tally and print the diagnostic message.
 pass() { PASS=$((PASS+1)); printf '  %sPASS%s  %s\n' "$G" "$Z" "$*"; }
-# Increment the WARN tally and print the supplied diagnostic.
+# Increment the WARN tally and print the diagnostic message.
 warn() { WARN=$((WARN+1)); printf '  %sWARN%s  %s\n' "$Y" "$Z" "$*"; }
-# Increment the FAIL tally and print the supplied diagnostic.
+# Increment the FAIL tally and print the diagnostic message.
 fail() { FAIL=$((FAIL+1)); printf '  %sFAIL%s  %s\n' "$R" "$Z" "$*"; }
-# Print an informational diagnostic without changing the tallies.
+# Print an informational message without changing diagnostic tallies.
 info() { printf '  %sinfo%s  %s\n' "$B" "$Z" "$*"; }
-# Print the supplied text as a diagnostic section heading.
+# Print a section heading for provisioning output.
 hdr()  { printf '\n%s== %s ==%s\n' "$B" "$*" "$Z"; }
-# Return success when the command named by $1 is available.
+# Return success when command $1 is available in the current shell.
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Homebrew installs GNU timeout under its g-prefixed name on macOS.
+# Missing time-bound support must never silently turn a bounded operation unbounded.
+provision_timeout() {
+  if have timeout; then command timeout "$@"
+  elif have gtimeout; then command gtimeout "$@"
+  else
+    printf '%s\n' 'PV-E42 timeout/gtimeout is required (macOS: brew install coreutils).' >&2
+    return 127
+  fi
+}
 
 # Where this repository keeps each part of the set. A file sits at the root only
 # when something needs it there (launcher.sh, Justfile, mise.toml, mise.lock);
@@ -55,7 +68,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # This is the ONE answer: provision-check.sh asks it through `guix-dir` and
 # `set-files` rather than keeping its own copy.
 guix_dir()   { if [ -f build/guix.scm ]; then echo build; else echo .; fi; }
-# Print the first existing warm-up directory, falling back to the repository root.
+# Print the first directory containing warm-up guides, falling back to the root.
 warmup_dir() {
   local d
   for d in . docs/onboarding docs; do
@@ -63,11 +76,11 @@ warmup_dir() {
   done
   echo .
 }
-# Print the path to Guix file $1 in the repository-selected Guix directory.
+# Print the path to Guix filename $1 in the repository layout.
 gpath() { local d; d=$(guix_dir); [ "$d" = . ] && echo "$1" || echo "$d/$1"; }
-# Print the warm-up path for audience $1 in the selected warm-up directory.
+# Print the warm-up guide path for audience $1 in the repository layout.
 wpath() { local d; d=$(warmup_dir); [ "$d" = . ] && echo "llm-warmup-$1.adoc" || echo "$d/llm-warmup-$1.adoc"; }
-# List the provisioning-owned paths inspected for unfilled template slots.
+# List the provisioning-owned paths checked for unfilled template slots.
 set_files() {
   printf '%s\n' launcher.sh Justfile justfile mise.toml \
     "$(gpath guix.scm)" "$(gpath manifest.scm)" "$(gpath channels.scm)" \
@@ -77,6 +90,7 @@ set_files() {
 
 # ---------------------------------------------------------------------------
 # Descriptor: flat `:key "value"` reads from provisioning_praxis.deed (s-expression).
+# Use default $2 when the value is absent or empty; print without a trailing newline.
 deed() { # $1 key, $2 default
   local v=""
   [ -f "$DEED" ] && v=$(grep -oE "\(:?$1[[:space:]]+\"[^\"]*\"" "$DEED" 2>/dev/null | head -1 | sed -E 's/^[^"]*"//; s/"$//')
@@ -99,8 +113,10 @@ ARCHETYPE="$(deed archetype "")"
 # Zig to three (ffi/zig/build.zig, and rsr-template-repo's src/interface/ffi/build.zig:
 # 74 repos have their only build.zig at that depth, measured 2026-09-30).
 # Order matters only for display. `docs` is reported when nothing else is.
+# Print the first path matching glob $1 within find depth $2 (default 2),
+# excluding .git, node_modules and root target contents; no match prints nothing.
 first() { find . -maxdepth "${2:-2}" -not -path './.git/*' -not -path '*/node_modules/*' -not -path './target/*' -name "$1" -print -quit 2>/dev/null; }
-# Print languages found through project markers, or docs when none are detected.
+# Print detected languages, one per line; use docs when no language marker exists.
 detect_langs() {
   local out=()
   [ -n "$(first Cargo.toml)" ]          && out+=(rust)
@@ -115,13 +131,18 @@ detect_langs() {
   [ ${#out[@]} -eq 0 ] && out+=(docs)
   printf '%s\n' "${out[@]}"
 }
-mapfile -t LANGS < <(detect_langs)
+# Bash 3.2 is still the system shell on macOS; do not require mapfile (Bash 4).
+LANGS=()
+while IFS= read -r detected_lang; do
+  LANGS+=("$detected_lang")
+done < <(detect_langs)
 [ -z "$ARCHETYPE" ] && { [ "${LANGS[*]}" = docs ] && ARCHETYPE=docs || ARCHETYPE=library; }
 
 # Binaries each language needs, and how each is obtained.
 # mise registry gaps (verified 2026-09-30 against mise 2026.7.5): ocaml, haskell,
 # idris2 and guile are NOT mise tools. They come from opam / ghcup / pack / the
-# system package manager (or Guix), and the doctor probes the binary itself.
+# system package manager (or Guix: idris2 from the estate channel), and the doctor
+# probes the binary itself.
 lang_tools() {
   case "$1" in
     rust)    echo "cargo rustc" ;;
@@ -132,19 +153,25 @@ lang_tools() {
     gleam)   echo "gleam erl" ;;
     ocaml)   echo "opam dune ocaml" ;;
     haskell) echo "ghc cabal" ;;
-    bun)     echo "bun" ;;
+    # One package.json, every runtime (LANGUAGE-POLICY §1.4): bun runs it, and
+    # `js-runtimes regen` needs deno and pnpm to write their locks too.
+    bun)     echo "bun deno pnpm" ;;
     docs)    echo "" ;;
   esac
 }
 # Guix package specs per language (verified 2026-09-30 against guix ae77aeb in
-# docker.io/metacall/guix). Guix has NO idris2, gleam, bun or lychee, and its
-# julia is 1.8.5: those come from mise, which Guix itself ships ("mise").
+# docker.io/metacall/guix). Guix has NO gleam, bun or lychee, and its
+# julia is 1.8.5: those come from mise, which Guix itself ships ("mise"). deno
+# and pnpm come from mise as well (their Guix packages were not measured).
 GUIX_BASE="git bash coreutils nss-certs just mise shellcheck"
-# Print the Guix package specifications needed for language $1.
+# Print the Guix package specifications for language $1, if available.
 lang_guix() {
   case "$1" in
     rust)    echo "rust rust:cargo gcc-toolchain pkg-config" ;;
-    idris2)  echo "chez-scheme gmp gcc-toolchain" ;;
+    # idris2 is not in Guix: it comes from the estate channel (channels.scm,
+    # module (estate packages idris), idris2 0.7.0), so this manifest only
+    # resolves under that channel: use the time-machine, see cmd_dev_shell.
+    idris2)  echo "idris2 chez-scheme gmp gcc-toolchain" ;;
     zig)     echo "zig" ;;
     elixir)  echo "elixir erlang" ;;
     gleam)   echo "erlang" ;;
@@ -154,13 +181,38 @@ lang_guix() {
     julia|bun) echo "" ;;
   esac
 }
-# Tools a Guix shell cannot supply, so mise (inside that shell) does.
-lang_guix_gap() {
-  case "$1" in
-    idris2) echo "idris2 (via pack)" ;; julia) echo julia ;; gleam) echo gleam ;; bun) echo bun ;; docs) echo lychee ;;
-  esac
+# The canon deed is the single source of truth for the Guix gaps and the estate
+# channel. It sits three levels above this script in the standards repository;
+# a minted repository does not carry it, so the built-in values below (kept equal
+# to the deed by tests/guix-estate-channel.sh) apply there.
+# Print the value of `:KEY "value"` in the canon deed, else $2.
+std_deed() {
+  local v=""
+  [ -f "$STANDARD_DEED" ] && v=$(grep -oE "^[[:space:]]*:$1[[:space:]]+\"[^\"]*\"" "$STANDARD_DEED" 2>/dev/null | head -1 | sed -E 's/^[^"]*"//; s/"$//')
+  printf '%s' "${v:-$2}"
 }
-# Print deduplicated base and language-specific Guix package specifications.
+# Print the words of the list `:KEY ("a" "b")` in the canon deed, else the words of $2.
+std_deed_list() {
+  local v=""
+  [ -f "$STANDARD_DEED" ] && v=$(grep -oE "^[[:space:]]*:$1[[:space:]]+\\([^)]*\\)" "$STANDARD_DEED" 2>/dev/null | head -1 | sed -E 's/^[^(]*\(//; s/\)$//; s/"//g')
+  printf '%s' "${v:-$2}"
+}
+ESTATE_NAME=$(std_deed guix-estate-name estate)
+ESTATE_INTRO=$(std_deed guix-estate-introduction 4b91d37a4bbb4bc8c16de791eb5bd2241fb26f4b)
+ESTATE_FPR=$(std_deed guix-estate-fingerprint "E0B3 6C1B 28F6 E9E0 A460  3F47 FE6E 34E9 F311 0F92")
+# Tools a Guix shell cannot supply, so mise (inside that shell) does: the language's
+# candidate tools that the deed's :guix-gaps names. A tool leaves the gap by leaving
+# the deed list.
+GUIX_GAPS_LISTED=$(std_deed_list guix-gaps "gleam bun deno pnpm lychee julia")
+lang_guix_gap() {
+  local cands t gl=""
+  case "$1" in
+    julia) cands=julia ;; gleam) cands=gleam ;; bun) cands="bun deno pnpm" ;; docs) cands=lychee ;; idris2) cands=idris2 ;; *) cands="" ;;
+  esac
+  for t in $cands; do case " $GUIX_GAPS_LISTED " in *" $t "*) gl="$gl${gl:+ }$t" ;; esac; done
+  printf '%s\n' "$gl"
+}
+# Print deduplicated base and detected-language Guix package specifications.
 guix_specs() {
   local l s=" $GUIX_BASE "
   for l in "${LANGS[@]}"; do for p in $(lang_guix "$l"); do case "$s" in *" $p "*) ;; *) s="$s$p ";; esac; done; done
@@ -173,12 +225,12 @@ guix_specs() {
 MISE_BASE="just shellcheck"
 # Tools a repo's own recipes call (e.g. `deps-audit` runs trivy): pinned only where used.
 RECIPE_TOOLS="trivy"
-# Print the mise tools available for language $1; unsupported languages emit nothing.
+# Print the mise tool names for language $1, if supported.
 lang_mise() { case "$1" in
     rust) echo "rust" ;; zig) echo "zig" ;; julia) echo "julia" ;;
     elixir) echo "erlang elixir" ;; gleam) echo "erlang gleam" ;; ocaml) echo "opam" ;;
-    bun) echo "bun" ;; docs) echo "lychee" ;; esac; }
-# Print known optional tools referenced by uncommented Justfile recipe text.
+    bun) echo "bun deno pnpm" ;; docs) echo "lychee" ;; esac; }
+# Print known recipe tools referenced outside comments in the repository Justfiles.
 recipe_tools() {
   local t f body=""
   for f in Justfile justfile build/just/*.just; do
@@ -189,7 +241,7 @@ recipe_tools() {
   done
 }
 
-# Print deduplicated mise tools required by the base, languages and recipes.
+# Print deduplicated mise tools needed by the base, detected languages and recipes.
 mise_tools() {
   local l t seen=" " out=()
   for t in $MISE_BASE $(for l in "${LANGS[@]}"; do lang_mise "$l"; done) $(recipe_tools); do
@@ -202,14 +254,14 @@ mise_tools() {
 lang_remedy() {
   case "$1" in
     rust)    echo "mise use rust@latest  (or rustup: https://rustup.rs)" ;;
-    idris2)  echo "install pack: https://github.com/stefan-hoeck/idris2-pack#installation, then: pack install-app idris2" ;;
+    idris2)  echo "with Guix: add the estate channel from channels.scm and run: guix time-machine -C channels.scm -- shell idris2  (else install pack: https://github.com/stefan-hoeck/idris2-pack#installation, then: pack install-app idris2)" ;;
     julia)   echo "mise use julia@latest  (or: https://julialang.org/install/ — juliaup)" ;;
     zig)     echo "mise use zig@latest" ;;
     elixir)  echo "mise use erlang@latest elixir@latest  (erlang builds from source: allow ~10 min)" ;;
     gleam)   echo "mise use gleam@latest erlang@latest" ;;
     ocaml)   echo "mise use opam@latest && opam init -y && opam switch create . --deps-only -y" ;;
     haskell) echo "ghcup: https://www.haskell.org/ghcup/  (or: just dev-shell, which uses Guix)" ;;
-    bun)     echo "mise use bun@latest" ;;
+    bun)     echo "mise use bun@latest deno@latest pnpm@latest" ;;
   esac
 }
 
@@ -290,8 +342,10 @@ lang_cmd() { # $1 lang, $2 verb  -> prints a shell command, or nothing (= N/A)
     bun:deps)  [ -f bun.lock ] || [ -f bun.lockb ] && echo "bun install --frozen-lockfile" || echo "bun install" ;;
     bun:build) grep -qs '"build"[[:space:]]*:' package.json && echo "bun run build" ;;
     # `bun test` exits 0 when it finds no test files, so it runs only when some exist.
+    # The listing is captured, not piped: grep -q in a pipe let git die of SIGPIPE
+    # on a large repository (status 141) and the test step was reported N/A.
     bun:test)  if grep -qs '"test"[[:space:]]*:' package.json; then echo "bun run test"
-               elif git ls-files 2>/dev/null | grep -qE '(\.|_)(test|spec)\.(js|mjs|cjs|jsx)$'; then echo "bun test"; fi ;;
+               elif grep -qE '(\.|_)(test|spec)\.(js|mjs|cjs|jsx)$' <<<"$(git ls-files 2>/dev/null)"; then echo "bun test"; fi ;;
     bun:bench) grep -qs '"bench"[[:space:]]*:' package.json && echo "bun run bench" ;;
     bun:lint)  grep -qs '"lint"[[:space:]]*:' package.json && echo "bun run lint" ;;
     bun:fmt)   grep -qs '"fmt"[[:space:]]*:' package.json && echo "bun run fmt" ;;
@@ -305,6 +359,8 @@ lang_cmd() { # $1 lang, $2 verb  -> prints a shell command, or nothing (= N/A)
 
 # Run a contract verb across every detected language. N/A is reported, not
 # faked green: a verb with no command for any language exits 0 but SAYS so.
+# A deed override runs alone and its status is returned. Otherwise all available
+# language commands run; return the last failing status, or 0 if none failed.
 lang_run() { # $1 verb
   local verb=$1 ran=0 rc=0 l cmd override
   override=$(deed "$verb" "")
@@ -330,11 +386,13 @@ lang_run() { # $1 verb
 # CI all see the same result.
 has_recipe() { have just && just --summary 2>/dev/null | tr " " "\n" | grep -qx "$1"; }
 
-# Return success when version $1 sorts at or above version $2 with sort -V.
+# Return success when version $1 is at least $2, using version sort order.
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
 # Tools that must never appear in a repo's toolchain (estate language policy).
-BANNED_TOOLS='python|deno|denojs|node|nodejs|npm|yarn|pnpm|typescript|rescript|make|black|ruff|pip|poetry|nix|go|golang|java|kotlin'
+# deno and pnpm are permitted runtimes since the 2026-10-14 ruling (Bun > Deno >
+# pnpm > npm); node stays banned, so npm, the last resort, is never provisioned.
+BANNED_TOOLS='python|node|nodejs|npm|yarn|typescript|rescript|make|black|ruff|pip|poetry|nix|go|golang|java|kotlin'
 BANNED_BACKENDS='npm|pipx|pip|go'
 
 # ---------------------------------------------------------------------------
@@ -374,6 +432,8 @@ only_banned_backends() {
 # ("aqua:denoland/deno" is deno), an npm:/pipx:/pip:/go: backend installs
 # through a banned runtime whatever the package is ("npm:prettier"), and so does
 # a bare name with no other backend ("prettier").
+# Print space-separated matches without a trailing newline; callers determine
+# failure from non-empty output.
 mise_banned() {
   local t base hits=""
   for t in $(mise_toml_tools); do
@@ -386,9 +446,10 @@ mise_banned() {
   done
   printf '%s' "${hits% }"
 }
-# Why mise.lock does not pin mise.toml, or nothing when it does. Presence is not
-# enough: a zero-byte lock pins nothing. Every [tools] key needs its [[tools.<key>]]
-# entry, and the lock must carry checksums.
+# Print the first category of lockfile gaps, or nothing if none is found.
+# Skip checking when mise.toml is absent; otherwise check tools from all three
+# config files for a non-empty version and platform tables for sha256 entries.
+# Callers inspect stdout; version concreteness and checksum contents are not validated.
 mise_lock_gaps() {
   [ -f mise.toml ] || return 0
   [ -f mise.lock ] || { echo "mise.lock missing"; return; }
@@ -417,17 +478,31 @@ mise_lock_gaps() {
     END { close_table() }' mise.lock)
   [ -z "$miss" ] || echo "mise.lock has no sha256 for: ${miss% }"
 }
-# Why a Guix file is a stub, or nothing when it is real. The test is positive: a
-# guix.scm must define every field a package needs, not merely avoid known stub
-# shapes; `(package (name "x") (source (local-file ".")))` is a stub.
+# Print why Guix file $1 appears to be a stub, or nothing if the textual checks
+# pass. Check required package fields as well as known stub shapes; this does
+# not evaluate Scheme or verify that the package builds. Callers inspect stdout.
+# For example, `(package (name "x") (source (local-file ".")))` is a stub.
 guix_stub_reason() {
-  local f=$1 k miss=""
+  local f=$1 k miss="" body
   [ -f "$f" ] || { echo "missing"; return; }
   grep -qE '\{\{|__[A-Z][A-Z_]*__' "$f" && { echo "unfilled template slots"; return; }
   grep -qE '\(inputs \(list\)\)|\(source #f\)' "$f" && { echo "empty inputs or no source"; return; }
   case "${f##*/}" in
     manifest.scm) grep -q 'specifications->manifest' "$f" || echo "lists no specifications"; return ;;
-    channels.scm) grep -qE '\(commit "[0-9a-f]{40}"\)' "$f" || echo "pins no commit"; return ;;
+    channels.scm)
+      grep -qE '\(commit "[0-9a-f]{40}"\)' "$f" || { echo "pins no commit"; return; }
+      # every channel needs its own pin, so a second channel cannot ride on the first
+      [ "$(grep -cE '^[^;]*\(channel([[:space:]]|$)' "$f")" -le "$(grep -cE '\(commit "[0-9a-f]{40}"\)' "$f")" ] || { echo "a channel pins no commit"; return; }
+      # A repository whose only language is idris2 gets idris2 from the estate
+      # channel alone, so its channels.scm must name that channel and carry its
+      # introduction (commit and fingerprint). Other repositories are not checked.
+      if [ "${#LANGS[@]}" -eq 1 ] && [ "${LANGS[0]}" = idris2 ]; then
+        body=$(sed "s/;.*//" "$f")
+        grep -qE "\\(name .?$ESTATE_NAME\\)" <<<"$body" || { echo "idris2 repository: no estate channel ($ESTATE_NAME)"; return; }
+        grep -qF "\"$ESTATE_INTRO\"" <<<"$body" || { echo "idris2 repository: estate channel introduction commit missing"; return; }
+        grep -qF "\"$ESTATE_FPR\"" <<<"$body" || echo "idris2 repository: estate channel fingerprint missing"
+      fi
+      return ;;
   esac
   for k in name version source build-system home-page synopsis description license; do
     grep -qE "\\(${k}[[:space:]]" "$f" || miss="$miss$k "
@@ -452,13 +527,13 @@ lang_sysdeps() { case "$1" in
   ocaml)   echo "gcc make patch unzip bubblewrap|build-essential patch unzip bubblewrap|xcode-select --install|opam compiles OCaml and sandboxes its builds with bubblewrap" ;;
   haskell) echo "gcc gcc-c++ gmp-devel make ncurses-devel xz perl|build-essential curl libffi-dev libgmp-dev libncurses-dev|xcode-select --install|ghcup installs GHC, which links through the C toolchain and GMP" ;;
 esac; }
-# Print tools needed outside Guix for detected languages, or none.
+# Print a comma-separated list of tools Guix cannot supply, or none.
 guix_gaps() {
   local l g gaps=""
   for l in "${LANGS[@]}"; do g=$(lang_guix_gap "$l"); [ -n "$g" ] && gaps="$gaps${gaps:+, }$g"; done
   printf '%s\n' "${gaps:-none}"
 }
-# Print AsciiDoc table rows describing language and recipe tools and installation routes.
+# Print AsciiDoc table rows describing required tools and installation commands.
 tool_table() {
   local l t base
   for l in "${LANGS[@]}"; do
@@ -469,9 +544,11 @@ tool_table() {
   echo "|(recipes) |\`${base// /\`, \`}\` |mise install, or your OS package manager (e.g. \`dnf install just ShellCheck\`)"
 }
 # shellcheck disable=SC2016  # the backticks are AsciiDoc literals, not command substitution
+# Print OS dependency guidance for detected languages; $1 selects adoc or ai output.
 system_deps() { # $1 adoc|ai
   local l d seen="" fed deb mac why any=0
   [ "$1" = adoc ] && printf '=== System packages\n'
+  printf '\nGNU coreutils is required for bounded commands: `timeout` on Linux/Windows Git Bash, or `gtimeout` from `brew install coreutils` on macOS. The Guix shell includes coreutils.\n'
   for l in "${LANGS[@]}"; do
     d=$(lang_sysdeps "$l"); [ -z "$d" ] && continue
     case "$seen" in *"|$d|"*) continue ;; esac; seen="$seen|$d|"; any=1
@@ -486,17 +563,24 @@ system_deps() { # $1 adoc|ai
   done
   if [ "$1" = adoc ]; then
     if [ $any -eq 1 ]; then printf '\nThe Guix development shell (`%s`) provides these itself, so inside `just dev-shell` none of them is needed.\n' "$(gpath manifest.scm)"
-    else printf '\nNone beyond git and a shell: every tool this repository needs comes from mise, or from the Guix shell.\n'; fi
-  elif [ $any -eq 0 ]; then printf '* No other OS packages: every tool comes from mise.\n'; fi
+    else printf '\nNo additional language-specific OS packages: language tools come from mise or the Guix shell.\n'; fi
+  elif [ $any -eq 0 ]; then printf '* No additional language-specific OS packages.\n'; fi
 }
 
 # Diagnose the provisioning set and toolchain, then the repository's own
 # doctor-local checks. The PASS/WARN/FAIL tally is the last line of stdout;
 # returns non-zero when anything FAILed.
+# Warnings alone do not fail. An early doctor-local.sh exit or failed
+# doctor-local recipe becomes a FAIL rather than propagating its exit status.
 cmd_doctor() {
   printf '%s doctor — %s (%s; languages: %s)\n' "$REPO_NAME" "$REPO_SLUG" "$ARCHETYPE" "${LANGS[*]}"
 
   hdr "Core toolchain"
+  # Record the FAIL and carry on: probes below are bounded by `$T`, which
+  # degrades to empty output, and the PASS/WARN/FAIL summary must still print.
+  if ! have timeout && ! have gtimeout; then
+    fail "PV-E42 GNU coreutils is required for bounded diagnostics (macOS: brew install coreutils)"
+  fi
   have git && pass "git $($T git --version 2>/dev/null | awk '{print $3}')" || fail "PV-E01 git not found — install git from your OS package manager"
   if have just; then
     local jv; jv=$($T just --version 2>/dev/null | awk '{print $2}')
@@ -534,7 +618,7 @@ cmd_doctor() {
   [ -f .tool-versions ] && warn "PV-W22 .tool-versions present — a second toolchain source; fold it into mise.toml"
   if [ -f mise.toml ] || [ -f .mise.toml ] || [ -f .tool-versions ]; then
     local bad; bad=$(mise_banned)
-    [ -z "$bad" ] && pass "the mise configs pin no banned tool" || warn "PV-W23 a mise config pins banned tool(s): $bad (language policy: bun, no python/deno/node/npm/make)"
+    [ -z "$bad" ] && pass "the mise configs pin no banned tool" || warn "PV-W23 a mise config pins banned tool(s): $bad (language policy: Bun > Deno > pnpm; no python/node/npm/make)"
   fi
   # hypatia guix_not_stub reads guix.scm AND build/guix.scm; an unfilled __PLACEHOLDER__ is a stub too.
   local g r gstub=""
@@ -559,14 +643,16 @@ cmd_doctor() {
 
   hdr "Estate policy drift"
   local f any=0
-  for f in deno.json deno.jsonc deno.lock import_map.json; do
-    [ -f "$f" ] && { warn "PV-W30 $f — Deno leftover; the estate runtime is bun (migration issue tracks it)"; any=1; }
+  # deno.lock is a generated lock every package carries (`js-runtimes regen`);
+  # authoring in Deno is permitted (tier 2), so its manifests are a notice only.
+  for f in deno.json deno.jsonc import_map.json; do
+    [ -f "$f" ] && info "PV-W30 $f — authored for Deno (permitted, tier 2); package.json stays the one manifest every runtime reads"
   done
   for f in flake.nix flake.lock shell.nix default.nix; do [ -f "$f" ] && { warn "PV-W31 $f — Nix is not an estate toolchain; Guix is"; any=1; }; done
   for f in Makefile GNUmakefile makefile; do [ -f "$f" ] && { warn "PV-W32 $f — Justfile is the only task runner"; any=1; }; done
   for f in requirements.txt pyproject.toml setup.py Pipfile; do [ -f "$f" ] && { warn "PV-W33 $f — Python is not an estate language"; any=1; }; done
-  for f in package-lock.json yarn.lock pnpm-lock.yaml tsconfig.json; do [ -f "$f" ] && { warn "PV-W34 $f — npm/yarn/pnpm/TypeScript leftover; bun only"; any=1; }; done
-  [ $any -eq 0 ] && pass "no deno / nix / make / python / npm leftovers"
+  for f in package-lock.json yarn.lock tsconfig.json; do [ -f "$f" ] && { warn "PV-W34 $f — npm/yarn/TypeScript leftover; package.json + bun.lock, deno.lock and pnpm-lock.yaml (js-runtimes regen)"; any=1; }; done
+  [ $any -eq 0 ] && pass "no nix / make / python / npm leftovers"
 
   local hook=build/just/doctor-local.sh
   if [ -f "$hook" ]; then
@@ -607,9 +693,16 @@ cmd_doctor() {
   return 0
 }
 
-# Install tools and dependencies, run local setup hooks, and fail if setup or doctor fails.
+# Install available toolchains and dependencies, run local setup hooks, then doctor;
+# return non-zero when a tracked installation step or verification fails.
+# May trust mise configuration, extend PATH, initialise opam and make the
+# launcher executable. Installation and hook failures do not skip verification.
 cmd_setup() {
   printf '%s setup — installing everything this repository needs\n' "$REPO_NAME"
+  if ! have timeout && ! have gtimeout; then
+    fail "PV-E42 GNU coreutils is required before setup (macOS: brew install coreutils)"
+    return 1
+  fi
   local rc=0
   if have mise; then
     hdr "mise toolchain"
@@ -621,7 +714,7 @@ cmd_setup() {
   local l
   for l in "${LANGS[@]}"; do
     case "$l" in
-      idris2) have pack || warn "pack not found — Idris2 comes from pack, not mise: $(lang_remedy idris2)" ;;
+      idris2) have idris2 || have pack || warn "idris2 not found — Idris2 comes from the estate Guix channel or pack, not mise: $(lang_remedy idris2)" ;;
       haskell) have ghcup || have ghc || warn "ghc not found — $(lang_remedy haskell)" ;;
       ocaml) have opam && { opam switch show >/dev/null 2>&1 || opam init -y --bare; } ;;
     esac
@@ -640,7 +733,8 @@ cmd_setup() {
   return $rc
 }
 
-# Attempt tool and permission repairs plus local hooks, then return the doctor result.
+# Apply automatic environment repairs and local heal hooks, then return doctor status.
+# Earlier repair and hook failures are not propagated independently of doctor.
 cmd_heal() {
   printf '%s heal — applying safe, reversible fixes, then re-checking\n' "$REPO_NAME"
   hdr "Fixes"
@@ -662,10 +756,18 @@ cmd_heal() {
   cmd_doctor
 }
 
-# Replace this process with a Guix or mise shell; fail if neither route is available.
+# Replace this process with Guix when its manifest exists and has no {{ residue;
+# otherwise use mise and SHELL (default bash). Return 1 if neither route is
+# available; a failed exec terminates the script without trying the other route.
 cmd_dev_shell() {
   local gm; gm=$(gpath manifest.scm)
   if have guix && [ -f "$gm" ] && ! grep -q '{{' "$gm"; then
+    local gc; gc=$(gpath channels.scm)
+    if grep -qE '^[^;]*\bidris2\b' "$gm" && [ -f "$gc" ] && ! grep -q '\{\{' "$gc"; then
+      # idris2 is only in the estate channel, so a plain `guix shell` cannot resolve it.
+      info "entering: guix time-machine -C $gc -- shell -m $gm  (exit to leave)"
+      exec guix time-machine -C "$gc" -- shell -m "$gm"
+    fi
     info "entering: guix shell -m $gm  (exit to leave)"
     exec guix shell -m "$gm"
   elif have mise; then
@@ -679,7 +781,8 @@ cmd_dev_shell() {
 # Print the 40-hex commit of the `guix` channel in a channels list read from
 # stdin (`guix describe --format=channels`), or nothing when there is none.
 guix_channel_commit() {
-  awk '/\(name .guix\)/ { g = 1 }
+  awk '/\(name .guix\)/ { g = 1; next }
+       /\(name / { g = 0 }
        g && match($0, /\(commit "[0-9a-f]{40}"\)/) { print substr($0, RSTART + 9, 40); exit }'
 }
 
@@ -691,6 +794,7 @@ repin_guix_channel() {
   tmp=$(mktemp) || return 1
   if awk -v pin="$pin" '
        /\(name .guix\)/ { g = 1 }
+       /\(name / && !/\(name .guix\)/ { g = 0 }
        g && !done && sub(/\(commit "[0-9a-f]{40}"\)/, "(commit \"" pin "\")") { done = 1 }
        { print }
        END { exit !done }' "$ch" > "$tmp"; then
@@ -700,9 +804,13 @@ repin_guix_channel() {
   fi
 }
 
-# Weekly toolchain refresh: bump mise pins and the lock, re-pin the Guix channel,
+# Weekly toolchain refresh: bump mise pins and the lock, re-pin the `guix` channel only
+# (the `estate` channel pin is canon-controlled, PROVISIONING-STANDARD §4),
 # regenerate build/guix/crates.scm when guix.scm loads it, then show the diff
 # for a signed commit.
+# Return 1 for missing mise or failed mise update, locking or crate regeneration.
+# Channel pin failures are warnings; unavailable Guix operations are skipped.
+# Earlier updates are not rolled back.
 cmd_toolchain_refresh() {
   hdr "mise: bump 'latest' resolutions and re-lock"
   have mise || { fail "mise not found"; return 1; }
@@ -717,7 +825,7 @@ cmd_toolchain_refresh() {
       if [ -z "$pin" ]; then
         warn "could not read the current guix channel commit — $ch left unchanged"
       elif repin_guix_channel "$ch" "$pin"; then
-        info "$ch: guix channel re-pinned to $pin"
+        info "$ch: guix channel re-pinned to $pin (the estate channel pin is canon-controlled and not moved here)"
       else
         warn "$ch has no (name 'guix) channel with a commit — left unchanged"
       fi
@@ -738,40 +846,51 @@ cmd_toolchain_refresh() {
 # with this directory mounted.
 GUIX="${GUIX:-guix}"
 
-# Write build/guix/crates.scm: every registry crate in Cargo.lock as a Guix
-# origin, and %crate-inputs listing them for guix.scm. Written whole or not at
-# all. The importer's output is accepted only when it defines exactly one crate
-# source per registry package in Cargo.lock: run through a container, guix's exit
-# status is lost, so the count is the check.
+# Write all registry and Git inputs from Cargo.lock, including their checksums.
+# Normalize CRLF in a temporary input: Guix's lockfile parser expects LF.
+# Require importer success and the expected number of unique source bindings.
+# GUIX may contain a command and arguments; import is limited to 1,800 seconds.
+# Missing Cargo.lock is a successful no-op; failures leave the prior file intact.
 cmd_crates_scm() {
-  local dst=build/guix/crates.scm want got tmp spdx
+  local dst=build/guix/crates.scm want got unique tmp spdx staged status=0
   [ -f Cargo.lock ] || { info "no Cargo.lock — no crate inputs"; return 0; }
-  want=$(grep -c '^source = "registry+' Cargo.lock)
-  tmp=$(mktemp) || return 1
+  # The scratch directory sits inside the repository: a GUIX wrapper that runs in a
+  # container mounted on the repository alone cannot see a system temp directory.
+  # Its own `*` .gitignore keeps it out of any commit; it is removed on every path.
+  mkdir -p build/guix || return 1
+  tmp=$(mktemp -d build/guix/.tmp.XXXXXX) || return 1
+  printf '*\n' >"$tmp/.gitignore" || { rm -rf -- "$tmp"; return 1; }
+  sed $'s/\r$//' Cargo.lock >"$tmp/Cargo.lock" || { rm -rf -- "$tmp"; return 1; }
+  want=$(awk '/^source = / { n++ } END { print n+0 }' "$tmp/Cargo.lock")
+  : >"$tmp/sources"
   if [ "$want" -gt 0 ]; then
     # GUIX is split on purpose: it may be a command with arguments.
     # shellcheck disable=SC2086
-    timeout 1800 $GUIX import crate --lockfile=Cargo.lock "$REPO_NAME" >"$tmp" 2>"$tmp.err"
-    got=$(grep -c '^(define rust-' "$tmp")
-    if [ "$got" != "$want" ]; then
-      fail "PV-E41 guix import crate defined $got of the $want registry crates in Cargo.lock; $dst left as-is: $(grep -m1 -i 'error' "$tmp.err" || grep -v '^+' "$tmp.err" | tail -1)"
-      rm -f "$tmp" "$tmp.err"; return 1
+    provision_timeout 1800 $GUIX import crate --lockfile="$tmp/Cargo.lock" "$REPO_NAME" >"$tmp/sources" 2>"$tmp/errors" || status=$?
+    got=$(awk '/^\(define rust-/ { n++ } END { print n+0 }' "$tmp/sources")
+    unique=$(awk '/^\(define rust-/ { seen[$2]=1 } END { for (key in seen) n++; print n+0 }' "$tmp/sources")
+    if [ "$status" -ne 0 ] || [ "$got" != "$want" ] || [ "$unique" != "$want" ]; then
+      fail "PV-E41 guix import crate exited $status and defined $unique unique inputs ($got definitions), expected $want; $dst left as-is: $(tail -1 "$tmp/errors")"
+      rm -rf -- "$tmp"; return 1
     fi
   fi
   # The licence line is guix.scm's own, so the file matches its repository.
-  spdx=$(grep -m1 'SPDX-License-Identifier' "$(gpath guix.scm)" 2>/dev/null)
-  mkdir -p build/guix
-  {
-    [ -n "$spdx" ] && printf '%s\n' "$spdx"
-    # shellcheck disable=SC2016  # the backticks are literal text
-    printf ';; Generated from Cargo.lock by `just toolchain-refresh` (guix import crate\n'
-    printf ';; --lockfile); never hand-edit it. guix.scm loads it for %%crate-inputs.\n\n'
-    grep -v '^guix (GNU Guix)' "$tmp"
-    printf '\n(define %%crate-inputs\n  (list'
-    grep -o '^(define rust-[^ ]*' "$tmp" | awk '{printf "\n    %s", $2}'
+  spdx=$(grep -m1 'SPDX-License-Identifier' "$(gpath guix.scm)" 2>/dev/null || true)
+  mkdir -p build/guix || { rm -rf -- "$tmp"; return 1; }
+  [ ! -d "$dst" ] || { fail "PV-E41 $dst is a directory"; rm -rf -- "$tmp"; return 1; }
+  staged=$(mktemp "$dst.XXXXXX") || { rm -rf -- "$tmp"; return 1; }
+  if ! {
+    { [ -z "$spdx" ] || printf '%s\n' "$spdx"; } &&
+    printf ';; Generated from Cargo.lock by just toolchain-refresh (guix import crate\n' &&
+    printf ';; --lockfile); never hand-edit it. guix.scm loads it for %%crate-inputs.\n\n' &&
+    awk '!/^guix \(GNU Guix\)/' "$tmp/sources" &&
+    printf '\n(define %%crate-inputs\n  (list' &&
+    awk '/^\(define rust-/ {printf "\n    %s", $2}' "$tmp/sources" &&
     printf '))\n'
-  } >"$dst.new" && mv "$dst.new" "$dst"
-  rm -f "$tmp" "$tmp.err"
+  } >"$staged" || ! mv -- "$staged" "$dst"; then
+    rm -f -- "$staged"; rm -rf -- "$tmp"; return 1
+  fi
+  rm -rf -- "$tmp"
   info "$dst: $want crate source(s)"
 }
 
@@ -789,7 +908,9 @@ just_say_it() {
   [ -z "$line" ] && line="Set up $REPO_NAME from https://github.com/$REPO_SLUG — follow docs/AI_INSTALLATION_GUIDE.adoc in that repo."
   printf '%s' "$line"
 }
-# Copy stdin through an available clipboard tool within three seconds; fail silently otherwise.
+# Copy stdin to an available clipboard with a three-second timeout;
+# silently consume input and return 1 when no clipboard command is available.
+# Otherwise return the timeout command's status; suppress clipboard output and errors.
 clip() { # best-effort; silent when no clipboard exists (CI, SSH)
   # wl-copy and xclip fork a daemon that inherits stdout; left attached, it
   # holds any pipeline open forever (observed 2026-09-30). Detach and bound it.
@@ -799,9 +920,10 @@ clip() { # best-effort; silent when no clipboard exists (CI, SSH)
   elif [ -n "${WAYLAND_DISPLAY:-}" ] && have wl-copy; then c=(wl-copy)
   elif [ -n "${DISPLAY:-}" ] && have xclip; then c=(xclip -selection clipboard)
   else cat >/dev/null; return 1; fi
-  timeout 3 "${c[@]}" >/dev/null 2>&1
+  provision_timeout 3 "${c[@]}" >/dev/null 2>&1
 }
-# Print AI setup guidance and attempt to copy its setup line to the clipboard.
+# Print AI-assisted setup instructions and attempt to copy the setup sentence.
+# Clipboard failure is ignored.
 cmd_ai_setup() {
   cat <<EOF
 AI-assisted setup for $REPO_NAME
@@ -819,7 +941,9 @@ Working on the code with an AI?  just ai-warmup dev   (or: user, maintainer)
 EOF
   just_say_it | clip && echo "(copied the line to your clipboard)" || true
 }
-# Print and optionally copy the audience warm-up; return 2 for bad input or 1 if missing.
+# Print and attempt to copy the guide for $1 (default user); return 2 for an
+# invalid audience, 1 for a missing guide, or 0 when the guide was found.
+# Accepted audiences are user, dev and maintainer; clipboard failure is ignored.
 cmd_ai_warmup() {
   local who=${1:-user} f
   case "$who" in user|dev|maintainer) ;; *) echo "usage: just ai-warmup <user|dev|maintainer>" >&2; return 2 ;; esac
@@ -832,11 +956,12 @@ cmd_ai_warmup() {
   fail "llm-warmup-$who.adoc not found"; return 1
 }
 
-# Run and time the test and bench recipes, save their output, and fail if either fails.
+# Run test and bench recipes, saving output and timings under .eval/;  (hypatia:ignore eval_in_shell -- directory name)
+# report N/A for skipped work and return 1 if either recipe fails.
 cmd_eval() {
   local logf rc=0 s e v r o st
-  logf=".eval/$(date -u +%Y%m%dT%H%M%SZ).txt"
-  mkdir -p .eval
+  logf=".eval/$(date -u +%Y%m%dT%H%M%SZ).txt"  # hypatia:ignore eval_in_shell -- .eval/ is a directory name
+  mkdir -p .eval  # hypatia:ignore eval_in_shell -- .eval/ is a directory name
   { echo "# $REPO_NAME evaluation — $(date -u +%FT%TZ) — $(git rev-parse --short HEAD 2>/dev/null || echo no-git)"
     echo "# languages: ${LANGS[*]}   archetype: $ARCHETYPE"; } > "$logf"
   for v in test bench; do
@@ -845,7 +970,7 @@ cmd_eval() {
     s=$(date +%s); o=$(mktemp)
     if just "$r" >"$o" 2>&1; then st=PASS; else st=FAIL; rc=1; fi
     e=$(( $(date +%s) - s )); cat "$o" >>"$logf"
-    # A skip is not a pass: lang_run exits 0 on N/A (users see success), eval says N/A.
+    # A skip is not a pass: lang_run exits 0 on N/A (users see success), eval says N/A.  (hypatia:ignore eval_in_shell -- verb name)
     [ "$st" = PASS ] && grep -q "nothing was faked" "$o" && st=N/A
     rm -f "$o"; echo "$v: $st (${e}s)" | tee -a "$logf"
   done
@@ -853,7 +978,7 @@ cmd_eval() {
   return $rc
 }
 
-# Print repository identity, declared configuration and detected toolchain file locations.
+# Print resolved repository metadata and provisioning configuration paths.
 cmd_config_show() {
   echo "repo:        $REPO_SLUG"
   echo "archetype:   $ARCHETYPE"
@@ -867,7 +992,7 @@ cmd_config_show() {
   echo "lib:         provision-lib $PROVISION_LIB_VERSION"
 }
 
-# Print repository-specific OPSM installation instructions and any deed note.
+# Print repository-specific OPSM installation instructions.
 cmd_opsm() {
   cat <<EOF
 Get $REPO_NAME with OPSM (the odds-and-sods package manager):
@@ -891,7 +1016,9 @@ and §Install Packages at 9aff310.)
 EOF
 }
 
-# Search tracked files for $1 with approximate agrep matching or case-insensitive git grep.
+# Search tracked files for pattern $1 with agrep, falling back to git grep.
+# agrep allows one error; git grep is case-insensitive. Return the search
+# pipeline or git grep status; an empty or missing pattern terminates the script.
 cmd_search() {
   local p=${1:?usage: just search <pattern>}
   if have agrep; then git ls-files -z | xargs -0 agrep -n -1 -- "$p" 2>/dev/null
@@ -910,7 +1037,7 @@ case "${1:-}" in
   crates-scm)         cmd_crates_scm ;;
   ai-setup)           cmd_ai_setup ;;
   ai-warmup)          shift; cmd_ai_warmup "${1:-user}" ;;
-  eval)               cmd_eval ;;
+  eval)               cmd_eval ;;  # hypatia:ignore eval_in_shell -- the "eval" verb, not the builtin
   config-show)        cmd_config_show ;;
   opsm)               cmd_opsm ;;
   search)             shift; cmd_search "${1:-}" ;;

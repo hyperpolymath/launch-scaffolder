@@ -266,21 +266,57 @@ mod needs_just {
         )
     }
 
-    const ESTATE_URL: &str = "(url \"https://github.com/hyperpolymath/guix-channel\")";
+    const ESTATE_URL: &str = "(url \"https://github.com/hyperpolymath/guix-channel.git\")";
 
-    /// A fresh mint writes the canon guix channel and adds the estate channel once.
+    /// The guix-only file every already-minted repository holds today.
+    const GUIX_ONLY: &str = ";; kept comment\n(list (channel\n       (name 'guix)\n       (url \"https://codeberg.org/guix/guix.git\")\n       (branch \"master\")\n       (commit \"0123456789abcdef0123456789abcdef01234567\")))\n";
+
+    /// A fresh mint writes the canon channels, which already carry the estate
+    /// channel, once; realign is then a no-op.
     #[test]
-    fn mint_adds_the_estate_channel_once_and_realign_is_a_no_op() {
+    fn fresh_mint_carries_the_estate_channel_once_and_realign_is_a_no_op() {
         let repo = licensed("estate-fresh");
         let report = offline_mint(&repo).unwrap();
         let (rel, act) = estate_row(&report);
-        assert!(act.contains("estate channel added"), "{act}");
+        assert!(act.contains("already present"), "{act}");
         let first = std::fs::read_to_string(repo.join(&rel)).unwrap();
         assert_eq!(first.matches(ESTATE_URL).count(), 1);
         assert!(first.contains("ae77aeb9543de2661d739104bc4d3803d8c6f38b"));
         let report = offline_mint(&repo).unwrap();
         assert!(estate_row(&report).1.contains("already present"));
         assert_eq!(std::fs::read_to_string(repo.join(&rel)).unwrap(), first);
+    }
+
+    /// An already-minted, guix-only repository gains the estate entry on
+    /// realign, keeps its own pin and comment, and a second realign is a no-op.
+    #[test]
+    fn an_already_minted_guix_only_repo_is_upgraded_once() {
+        let repo = licensed("estate-upgrade");
+        let rel = estate_row(&offline_mint(&repo).unwrap()).0;
+        std::fs::write(repo.join(&rel), GUIX_ONLY).unwrap();
+        let report = offline_mint(&repo).unwrap();
+        assert!(estate_row(&report).1.contains("estate channel added"));
+        let got = std::fs::read_to_string(repo.join(&rel)).unwrap();
+        assert!(got.starts_with(GUIX_ONLY.trim_end().trim_end_matches(')')));
+        assert!(got.contains("0123456789abcdef0123456789abcdef01234567"));
+        assert!(got.contains(";; kept comment"));
+        assert_eq!(got.matches(ESTATE_URL).count(), 1);
+        offline_mint(&repo).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.join(&rel)).unwrap(), got);
+    }
+
+    /// A repository realigned by the first release of this feature spelled the
+    /// estate URL without `.git`; it must not be reported as a conflict.
+    #[test]
+    fn an_estate_entry_without_dot_git_is_not_a_conflict() {
+        let repo = licensed("estate-nogit");
+        let rel = estate_row(&offline_mint(&repo).unwrap()).0;
+        let canon = std::fs::read_to_string(repo.join(&rel)).unwrap();
+        let old = canon.replace("guix-channel.git", "guix-channel");
+        std::fs::write(repo.join(&rel), &old).unwrap();
+        let report = offline_mint(&repo).unwrap();
+        assert!(estate_row(&report).1.contains("already present"));
+        assert_eq!(std::fs::read_to_string(repo.join(&rel)).unwrap(), old);
     }
 
     /// A repository's own pin and its other channels survive mint and realign;
@@ -317,7 +353,10 @@ mod needs_just {
         let good = std::fs::read_to_string(repo.join(&rel)).unwrap();
         let stale = good.replace("d4c84bde7a728a4a5bbc6bf865ed45e983d01c6d", &"a".repeat(40));
         assert_ne!(stale, good);
-        let unbalanced = "(list (channel (name 'guix) (url \"u\") (commit \"0123456789abcdef0123456789abcdef01234567\")\n";
+        // Unbalanced, but it names the estate channel with its introduction, so
+        // the engine's stub rule does not mark it for replacement: it is the
+        // repository's own file, and it is refused rather than overwritten.
+        let unbalanced = "(list (channel (name 'estate) (url \"u\") (commit \"0123456789abcdef0123456789abcdef01234567\") (introduction (make-channel-introduction \"4b91d37a4bbb4bc8c16de791eb5bd2241fb26f4b\" (openpgp-fingerprint \"E0B3 6C1B 28F6 E9E0 A460  3F47 FE6E 34E9 F311 0F92\")\n";
         for (what, text, needle) in [
             ("conflict", stale.as_str(), "conflicting estate channel"),
             ("unparseable", unbalanced, "not parseable"),
@@ -327,6 +366,24 @@ mod needs_just {
             assert!(err.contains(needle), "{what}: {err}");
             assert_eq!(std::fs::read_to_string(repo.join(&rel)).unwrap(), text);
         }
+    }
+
+    /// An unparseable file that the engine's stub rule already marks for
+    /// replacement (here: an idris2-only repository whose file names no estate
+    /// channel) is replaced by the canon's, which carries the estate channel.
+    #[test]
+    fn an_unparseable_stub_is_replaced_by_the_canon() {
+        let repo = licensed("estate-stub");
+        let rel = estate_row(&offline_mint(&repo).unwrap()).0;
+        std::fs::write(
+            repo.join(&rel),
+            "(list (channel (name 'guix) (url \"u\") (commit \"0123456789abcdef0123456789abcdef01234567\")\n",
+        )
+        .unwrap();
+        let report = offline_mint(&repo).unwrap();
+        assert!(estate_row(&report).1.contains("already present"));
+        let got = std::fs::read_to_string(repo.join(&rel)).unwrap();
+        assert_eq!(got.matches(ESTATE_URL).count(), 1);
     }
 
     /// Verify offline mint preserves all mise configs when either contains non-tool settings.
