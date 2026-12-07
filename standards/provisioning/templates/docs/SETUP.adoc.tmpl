@@ -19,7 +19,7 @@ Every command below is also a `just` recipe:: run `just` to list them
 [[prerequisites]]
 == 1. Prerequisites
 
-You need three things from your operating system. Everything else is installed
+You need four things from your operating system. Everything else is installed
 for you in step 3.
 
 [cols="1,2,3"]
@@ -29,6 +29,10 @@ for you in step 3.
 |git
 |to fetch the repository
 |Fedora `sudo dnf install git` · Debian/Ubuntu `sudo apt install git` · macOS `xcode-select --install` · Windows `winget install Git.Git`
+
+|GNU coreutils
+|to bound provisioning probes and imports with `timeout` (or `gtimeout`)
+|Linux: install your distribution's `coreutils` package · macOS: `brew install coreutils` · Windows: included in Git Bash · Guix: included in the development shell
 
 |a C toolchain
 |some language toolchains link native code
@@ -130,7 +134,9 @@ guix time-machine -C __GUIX_PREFIX__channels.scm -- shell -m __GUIX_PREFIX__mani
 guix build -f __GUIX_PREFIX__guix.scm   # the package
 ----
 
-Tools Guix does not package: __GUIX_GAPS__. The Guix shell includes mise, so inside
+Tools Guix does not package: __GUIX_GAPS__. Idris2 is not one of them: it comes from the
+estate Guix channel pinned in `channels.scm`, so use the `guix time-machine` form above
+(`just dev-shell` does). The Guix shell includes mise, so inside
 it run `mise install` for those. `just dev-shell` picks Guix when it is present and mise
 when it is not.
 
@@ -189,11 +195,11 @@ every fix marked *auto* for you.
 |PV-W27 |launcher.sh is missing |as PV-W24 |no
 |PV-W28 |a setup document is missing |as PV-W24 |no
 |PV-W29 |a setup document still holds unfilled template slots |replace each `__SPEC_…__` slot with the facts for this repository |no
-|PV-W30 |Deno files remain |the estate runtime is bun; a migration issue tracks it |no
+|PV-W30 |a Deno manifest (`deno.json`, `deno.jsonc`, `import_map.json`) exists |a notice, not a fault: Deno is permitted (tier 2) and reads `package.json`, which stays the one manifest |no
 |PV-W31 |Nix files remain |use Guix |no
 |PV-W32 |a Makefile remains |use the Justfile |no
 |PV-W33 |Python files remain |not an estate language |no
-|PV-W34 |npm/yarn/pnpm/TypeScript files remain |use bun |no
+|PV-W34 |npm/yarn/TypeScript files remain (`package-lock.json`, `yarn.lock`, `tsconfig.json`) |keep `package.json`, and let `js-runtimes regen` write `bun.lock`, `deno.lock` and `pnpm-lock.yaml` |no
 |PV-W35 |both guix.scm and build/guix.scm exist |keep one; the engine uses build/ |no
 |===
 

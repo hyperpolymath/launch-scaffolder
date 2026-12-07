@@ -96,7 +96,9 @@
     ;; tests that they agree). A tool installed through an npm:, pipx:, pip: or go:
     ;; backend is banned whatever its name; mise.toml, .mise.toml and
     ;; .tool-versions are all read (doctor PV-W23).
-    :banned-tools   ("python" "deno" "denojs" "node" "nodejs" "npm" "yarn" "pnpm"
+    ;; deno and pnpm left the list on 2026-10-14 (Bun > Deno > pnpm > npm,
+    ;; LANGUAGE-POLICY §1.3–§1.4); node stays, so npm is never provisioned.
+    :banned-tools   ("python" "node" "nodejs" "npm" "yarn"
                      "typescript" "rescript" "make" "black" "ruff" "pip" "poetry"
                      "nix" "go" "golang" "java" "kotlin")
     :banned-backends ("npm" "pipx" "pip" "go")
@@ -105,7 +107,30 @@
     :just-floor     "1.42.0"
     :guix-channels  "channels.scm"
     :guix-package   (rust "cargo-build-system" other "copy-build-system source package")
-    :guix-gaps      ("idris2" "gleam" "bun" "lychee"))
+    :guix-gaps      ("gleam" "bun" "deno" "pnpm" "lychee" "julia")
+    ;; idris2 comes from the estate Guix channel (channels.scm), pinned by canon.
+    :guix-estate-channel "https://github.com/hyperpolymath/guix-channel.git"
+    :guix-estate-name "estate"
+    :guix-estate-introduction "4b91d37a4bbb4bc8c16de791eb5bd2241fb26f4b"
+    :guix-estate-fingerprint "E0B3 6C1B 28F6 E9E0 A460  3F47 FE6E 34E9 F311 0F92"
+    :guix-estate-pin "d4c84bde7a728a4a5bbc6bf865ed45e983d01c6d"
+
+    ;; The estate Guix CI image (owner ruling 2026-12-01, B-own): the official GNU
+    ;; Guix binary release on a digest-pinned Debian base, built by
+    ;; .github/workflows/guix-ci-image.yml from images/guix-ci/Containerfile.
+    ;; state is `pending` until the image is published; then `published`, with
+    ;; :guix-ci-image-digest, :guix-ci-built and :guix-ci-expires added, and every
+    ;; workflow `container: image:` literal must equal the digest
+    ;; (scripts/check-guix-ci-image-pin.sh). Re-pin only after re-verifying the
+    ;; tarball sha256, its signature and the signer fingerprint.
+    :guix-ci-image "ghcr.io/metadatastician/guix-ci"
+    :guix-ci-image-state pending
+    :guix-ci-guix-version "1.5.0"
+    :guix-ci-tarball-sha256 "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817"
+    :guix-ci-signing-fpr "A28B F40C 3E55 1372 662D  14F7 41AA E7DC CA3D 8351"
+    :guix-ci-base "docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
+    :guix-ci-substitute-urls ("https://ci.guix.gnu.org" "https://bordeaux.guix.gnu.org")
+    :guix-ci-max-age-days 90)
 
   ;; ------------------------------------------------------------- slot tiers
   (slots

@@ -327,11 +327,7 @@ pub fn mint(target: &Path, canon: &Canon, opts: &Options) -> Result<Report> {
     let gm = format!("{gpre}manifest.scm");
     files.push((gm.clone(), m.minted(&gm, "guix/manifest.scm.tmpl", &vars)?));
     let gc = format!("{gpre}channels.scm");
-    files.push((gc.clone(), m.minted_bytes(&gc, "guix/channels.scm")?));
-    files.push((
-        format!("{gc} (estate channel)"),
-        ensure_estate_channel(target, canon, &gc)?,
-    ));
+    files.extend(mint_channels_scm(&m, &gc)?);
     if cargo && !target.join("build/guix/crates.scm").is_file() {
         let act = if opts.offline {
             Act::Skipped(
@@ -489,26 +485,63 @@ pub fn mint(target: &Path, canon: &Canon, opts: &Options) -> Result<Report> {
     })
 }
 
-/// Make sure the repository's `channels.scm` lists the estate channel, as a
-/// structured edit of the channel list (see [`channels`]). Runs on every mint
-/// and realign, after the Guix stub rule has had its say, so it also upgrades
-/// repositories whose `channels.scm` is repository-owned and never rewritten.
-/// A file that cannot be parsed, or that holds a conflicting estate entry, is
-/// an error and is left untouched; earlier writes are not rolled back.
-fn ensure_estate_channel(target: &Path, canon: &Canon, rel: &str) -> Result<Act> {
+/// Mint `channels.scm` and make sure it lists the estate channel, as a
+/// structured edit of the channel list (see [`channels`]). Returns the rows for
+/// the report: the mint of the file, then the estate step.
+///
+/// The estate edit runs BEFORE the Guix stub rule decides whether the file is
+/// replaced: the engine treats an idris2-only repository's `channels.scm`
+/// without the estate channel as a stub, and replacing it would discard the
+/// repository's own guix pin and any other channels. Upgrading first keeps them.
+/// Then the stub rule and the canon copy run as before (a file that is a stub
+/// for another reason is still replaced by the canon's), and the estate check
+/// runs once more on the result, which is a no-op unless the canon lacks it.
+///
+/// A conflicting estate entry is always an error. A file that cannot be parsed
+/// is an error unless the stub rule already marks it for replacement. Either
+/// way the file is left untouched; earlier writes are not rolled back.
+fn mint_channels_scm(m: &Minter, rel: &str) -> Result<Vec<(String, Act)>> {
+    let (target, canon) = (m.target, m.canon);
     let path = target.join(rel);
     let canon_text = canon_text(canon, "guix/channels.scm")?;
     let estate = channels::estate_from_canon(&canon_text)
         .context("reading the canon's guix/channels.scm")?;
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    match channels::ensure_estate(&text, &estate).with_context(|| rel.to_string())? {
-        Outcome::Present => Ok(Act::Kept("estate channel already present".into())),
-        Outcome::Added(new) => {
-            std::fs::write(&path, new).with_context(|| format!("writing {}", path.display()))?;
-            Ok(Act::Replaced("estate channel added".into()))
+    let mut added = false;
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        match channels::ensure_estate(&text, &estate) {
+            Ok(Outcome::Present) => {}
+            Ok(Outcome::Added(new)) => {
+                std::fs::write(&path, new)
+                    .with_context(|| format!("writing {}", path.display()))?;
+                added = true;
+            }
+            Err(e) if e.downcast_ref::<channels::ConflictError>().is_some() => {
+                return Err(e.context(rel.to_string()));
+            }
+            Err(e) => {
+                if m.stub_reason(rel)?.is_none() {
+                    return Err(e.context(rel.to_string()));
+                }
+            }
         }
     }
+    let minted = m.minted_bytes(rel, "guix/channels.scm")?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let estate_act = match channels::ensure_estate(&text, &estate)
+        .with_context(|| rel.to_string())?
+    {
+        Outcome::Present if added => Act::Replaced("estate channel added".into()),
+        Outcome::Present => Act::Kept("estate channel already present".into()),
+        Outcome::Added(new) => {
+            std::fs::write(&path, new).with_context(|| format!("writing {}", path.display()))?;
+            Act::Replaced("estate channel added".into())
+        }
+    };
+    Ok(vec![
+        (rel.to_string(), minted),
+        (format!("{rel} (estate channel)"), estate_act),
+    ])
 }
 
 struct Minter<'a> {

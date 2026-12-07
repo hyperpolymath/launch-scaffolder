@@ -40,11 +40,23 @@ pub struct ChannelSpec {
 }
 
 impl ChannelSpec {
+    /// Equality as the same channel entry: the URL compares as the same
+    /// repository (`.git` suffix, trailing slash and case are not differences),
+    /// so a repository realigned before the canon spelled the URL with `.git`
+    /// is not reported as a conflict.
+    fn same_entry(&self, other: &ChannelSpec) -> bool {
+        self.name == other.name
+            && norm_url(&self.url) == norm_url(&other.url)
+            && self.branch == other.branch
+            && self.commit == other.commit
+            && self.introduction == other.introduction
+    }
+
     /// The built-in estate channel (owner decision, 2026-11-25).
     pub fn builtin_estate() -> Self {
         ChannelSpec {
             name: ESTATE_NAME.into(),
-            url: "https://github.com/hyperpolymath/guix-channel".into(),
+            url: "https://github.com/hyperpolymath/guix-channel.git".into(),
             branch: Some("main".into()),
             commit: Some("d4c84bde7a728a4a5bbc6bf865ed45e983d01c6d".into()),
             introduction: Some((
@@ -77,6 +89,20 @@ impl ChannelSpec {
         s
     }
 }
+
+/// An existing entry claims the estate's name or URL but differs from the
+/// canon's. Distinct from a parse failure so a caller can tell "this file is
+/// someone's to resolve" from "this file is not a channels file at all".
+#[derive(Debug)]
+pub struct ConflictError(pub String);
+
+impl std::fmt::Display for ConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConflictError {}
 
 /// What [`ensure_estate`] did.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,11 +144,11 @@ pub fn ensure_estate(text: &str, estate: &ChannelSpec) -> Result<Outcome> {
         let same_name = c.spec.name == estate.name;
         let same_url = norm_url(&c.spec.url) == want_url;
         if same_name || same_url {
-            if c.spec == *estate && !present {
+            if c.spec.same_entry(estate) && !present {
                 present = true;
                 continue;
             }
-            bail!(
+            return Err(anyhow::Error::new(ConflictError(format!(
                 "conflicting estate channel: existing entry (name '{}, url {}, commit {}) \
                  does not match the canon's (name '{}, url {}, commit {}); \
                  resolve it by hand, realign will not rewrite it",
@@ -132,7 +158,7 @@ pub fn ensure_estate(text: &str, estate: &ChannelSpec) -> Result<Outcome> {
                 estate.name,
                 estate.url,
                 estate.commit.as_deref().unwrap_or("<none>"),
-            );
+            ))));
         }
     }
     if present {
@@ -159,7 +185,7 @@ pub fn ensure_estate(text: &str, estate: &ChannelSpec) -> Result<Outcome> {
     // The edit must itself parse and now contain the estate, exactly.
     let check = parse_channels(&out, false)
         .map_err(|e| anyhow!("internal error: edited channels.scm does not parse: {e}"))?;
-    if !check.channels.iter().any(|c| c.spec == *estate) {
+    if !check.channels.iter().any(|c| c.spec.same_entry(estate)) {
         bail!("internal error: edited channels.scm does not contain the estate entry");
     }
     Ok(Outcome::Added(out))
@@ -472,8 +498,9 @@ fn column_of(text: &str, at: usize) -> usize {
 mod tests {
     use super::*;
 
-    const GUIX_ONLY: &str =
-        include_str!("../../../../standards/provisioning/templates/guix/channels.scm");
+    /// The guix-only `channels.scm` the canon minted before it carried the
+    /// estate channel: what every already-minted repository holds today.
+    const GUIX_ONLY: &str = ";; SPDX-License-Identifier: MPL-2.0\n;; Canon pin, verified 2026-09-30 (docker.io/metacall/guix, guix describe).\n(list (channel\n       (name 'guix)\n       (url \"https://codeberg.org/guix/guix.git\")\n       (branch \"master\")\n       (commit \"ae77aeb9543de2661d739104bc4d3803d8c6f38b\")\n       (introduction\n        (make-channel-introduction\n         \"9edb3f66fd807b096b48283debdcddccfea34bad\"\n         (openpgp-fingerprint\n          \"BBB0 2DDF 2CEA F6A8 0D1D  E643 A2A0 6DF2 A33A 54FA\")))))\n";
 
     fn estate() -> ChannelSpec {
         ChannelSpec::builtin_estate()
@@ -493,7 +520,7 @@ mod tests {
         let keep = GUIX_ONLY.trim_end().len() - 1;
         assert!(out.starts_with(&GUIX_ONLY[..keep]));
         assert!(out.contains("(commit \"ae77aeb9543de2661d739104bc4d3803d8c6f38b\")"));
-        assert!(out.contains("(url \"https://github.com/hyperpolymath/guix-channel\")"));
+        assert!(out.contains("(url \"https://github.com/hyperpolymath/guix-channel.git\")"));
         assert!(out.contains("\"E0B3 6C1B 28F6 E9E0 A460  3F47 FE6E 34E9 F311 0F92\""));
         let p = parse_channels(&out, false).unwrap();
         let names: Vec<_> = p.channels.iter().map(|c| c.spec.name.as_str()).collect();
@@ -628,5 +655,11 @@ mod tests {
         assert!(estate_from_canon(&intro).is_err());
         // In a repository the same unreadable commit is a conflict, not a pass.
         assert!(ensure_estate(&computed, &estate()).is_err());
+    }
+
+    #[test]
+    fn an_entry_written_before_the_canon_spelled_the_url_with_dot_git_is_present() {
+        let once = added(GUIX_ONLY).replace("guix-channel.git", "guix-channel");
+        assert_eq!(ensure_estate(&once, &estate()).unwrap(), Outcome::Present);
     }
 }
